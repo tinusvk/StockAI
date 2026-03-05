@@ -32,29 +32,75 @@ ISIN_TICKER_MAP = {
     "LU0378449770": "C500.PA",   # Comgest Growth Europe
     "IE0031442068": "IUSA.AS",   # iShares S&P 500
     "US4642874659": "IVV",       # iShares Core S&P 500
+    "GB00BP6MXD84": "SHELL.AS",  # Shell (Amsterdam)
+}
+
+# Maps DeGiro exchange codes to the yfinance exchange identifier returned in search results
+_DEGIRO_TO_YF_EXCHANGE: dict[str, str] = {
+    "EAM": "AMS",    # Euronext Amsterdam
+    "XAMS": "AMS",
+    "AMS": "AMS",
+    "XLON": "LSE",   # London Stock Exchange
+    "LSE": "LSE",
+    "XETR": "GER",   # XETRA
+    "XPAR": "PAR",   # Euronext Paris
+    "PAR": "PAR",
+    "XNYS": "NYQ",   # NYSE
+    "NYSE": "NYQ",
+    "XNAS": "NMS",   # NASDAQ
+    "NASDAQ": "NMS",
+    "XMIL": "MIL",   # Borsa Italiana
+    "XMAD": "MCE",   # Madrid
+    "XSWX": "SWX",   # SIX Swiss Exchange
 }
 
 
-async def resolve_ticker(isin: str) -> str | None:
-    """Resolve ISIN to ticker symbol using local map + yfinance search fallback."""
-    if isin in ISIN_TICKER_MAP:
+async def resolve_ticker(isin: str, exchange: str | None = None) -> str | None:
+    """Resolve ISIN to ticker symbol using local map + yfinance search fallback.
+
+    Args:
+        isin: The ISIN to resolve.
+        exchange: Optional DeGiro exchange code (e.g. 'EAM', 'XLON') used to
+                  prefer the correct listing when a stock is cross-listed.
+    """
+    # Check cache, keyed by ISIN+exchange so cross-listed stocks can have
+    # different tickers per exchange without conflicting.
+    cache_key = f"{isin}:{exchange.upper()}" if exchange else isin
+    if cache_key in ISIN_TICKER_MAP:
+        return ISIN_TICKER_MAP[cache_key]
+    if isin in ISIN_TICKER_MAP and not exchange:
         return ISIN_TICKER_MAP[isin]
 
     # Try yfinance search as fallback
     try:
         def _search():
-            # yfinance 1.2+: use Search class
             search = yf.Search(isin)
-            if search.quotes:
-                symbol = search.quotes[0].get("symbol")
-                if symbol:
-                    logger.info(f"Resolved ISIN {isin} -> {symbol} via yfinance search")
-                    return symbol
-            logger.warning(f"Could not resolve ISIN {isin} to ticker")
-            return None
+            if not search.quotes:
+                logger.warning(f"Could not resolve ISIN {isin} to ticker")
+                return None
+
+            # If we know which exchange the stock was bought on, prefer that listing
+            preferred_yf_exchange = _DEGIRO_TO_YF_EXCHANGE.get(exchange.upper()) if exchange else None
+            if preferred_yf_exchange:
+                for quote in search.quotes:
+                    if quote.get("exchange") == preferred_yf_exchange:
+                        symbol = quote.get("symbol")
+                        if symbol:
+                            logger.info(
+                                f"Resolved ISIN {isin} (exchange={exchange}) -> {symbol} "
+                                f"via yfinance search (matched {preferred_yf_exchange})"
+                            )
+                            return symbol
+
+            # Fall back to first result
+            symbol = search.quotes[0].get("symbol")
+            if symbol:
+                logger.info(f"Resolved ISIN {isin} -> {symbol} via yfinance search (first result)")
+            return symbol
+
         result = await asyncio.to_thread(_search)
         if result:
-            ISIN_TICKER_MAP[isin] = result
+            ISIN_TICKER_MAP[cache_key] = result
         return result
     except Exception as e:
         logger.warning(f"yfinance search failed for {isin}: {e}")

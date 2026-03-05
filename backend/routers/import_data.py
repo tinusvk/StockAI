@@ -94,7 +94,8 @@ async def _recompute_holdings(db):
         """SELECT isin, product_name,
            SUM(quantity) as total_quantity,
            SUM(CASE WHEN quantity > 0 THEN quantity * price ELSE 0 END) as total_bought,
-           SUM(CASE WHEN quantity < 0 THEN ABS(quantity) * price ELSE 0 END) as total_sold
+           SUM(CASE WHEN quantity < 0 THEN ABS(quantity) * price ELSE 0 END) as total_sold,
+           MAX(exchange) as exchange
         FROM transactions
         WHERE isin IS NOT NULL
         GROUP BY isin"""
@@ -133,8 +134,8 @@ async def _recompute_holdings(db):
         # Total still invested = current qty * avg cost
         total_invested = qty * avg_cost
 
-        ticker = await resolve_ticker(row["isin"])
-        logger.info(f"Holding: {row['product_name']} ({row['isin']}) -> {ticker}, qty={qty}, avg_cost={avg_cost:.2f}")
+        ticker = await resolve_ticker(row["isin"], row.get("exchange"))
+        logger.info(f"Holding: {row['product_name']} ({row['isin']}) exchange={row.get('exchange')} -> {ticker}, qty={qty}, avg_cost={avg_cost:.2f}")
 
         await db.execute(
             """INSERT OR REPLACE INTO holdings (isin, product_name, ticker_symbol, total_quantity, average_cost_basis, total_invested)
